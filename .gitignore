@@ -12,6 +12,9 @@ campus-*.jpg
 artifacts/*
 vendor/*
 volumes/*
+!volumes/cleanaddress/
+volumes/cleanaddress/*
+!volumes/cleanaddress/.gitkeep
 
 contexts/*/*.jar
 contexts/*/*.sh
@@ -21,6 +24,7 @@ contexts/*/footer_*.properties
 contexts/*/banner_configuration.groovy
 
 contexts/ema/EllucianMessagingAdapter.zip
+contexts/*/cleanaddress/
 contexts/haproxy/haproxy.cfg
 contexts/scripts/config.py
 

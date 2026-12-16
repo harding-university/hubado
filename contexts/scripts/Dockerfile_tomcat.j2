@@ -6,7 +6,13 @@ FROM amazoncorretto:21 AS builder
 
 WORKDIR /build
 
+{% if cleanaddress_enabled -%}
+RUN yum install -y unzip findutils gawk && \
+    (yum install -y bsdtar || true) && \
+    (yum install -y p7zip p7zip-plugins || yum install -y 7zip || true)
+{%- else -%}
 RUN yum install -y unzip
+{%- endif %}
 
 {% if context in ['admincommon'] %}
     COPY ["BannerAdmin.war", "."]
@@ -20,6 +26,13 @@ RUN yum install -y unzip
     COPY ["footer*.properties", "/tmp/"]
     RUN cat /tmp/footer*.properties >> config.properties && \
         sed -i "s/<session-timeout>60<\/session-timeout>/<session-timeout>\${banner9.session_timeout}<\/session-timeout>/" ../web.xml
+    {%- if cleanaddress_enabled %}
+    COPY ["apply_cleanaddress.sh", "/tmp/apply_cleanaddress.sh"]
+    COPY ["cleanaddress/", "/tmp/cleanaddress_zips/"]
+    RUN CLEANADDRESS_ADMIN_MODULES="{{ cleanaddress_admin_modules }}" \
+        bash /tmp/apply_cleanaddress.sh "admincommon" "/build/BannerAdmin.ws" "{{ cleanaddress_password }}" && \
+        rm -rf /tmp/apply_cleanaddress.sh /tmp/cleanaddress_zips
+    {%- endif %}
 {#
     RUN sed -i '/<bean id="ticketValidator" class="org.jasig.cas.client.validation.Cas20ServiceTicketValidator">/,/^<\/bean>/s/Cas20ServiceTicketValidator/Saml11TicketValidator/;s/^<\/bean>$/<property name="tolerance" value="1000" \/>\n<\/bean>/g' ../applicationContext.xml
 #}
@@ -69,8 +82,19 @@ RUN yum install -y unzip
 
 {% else %}
     COPY ["{{ app_name }}.war", "."]
+    {%- if cleanaddress_enabled %}
+    COPY ["apply_cleanaddress.sh", "/tmp/apply_cleanaddress.sh"]
+    COPY ["cleanaddress/", "/tmp/cleanaddress_zips/"]
+    RUN bash /tmp/apply_cleanaddress.sh "{{ context }}" "/build/{{ app_name }}.war" "{{ cleanaddress_password }}" && \
+        rm -rf /tmp/apply_cleanaddress.sh /tmp/cleanaddress_zips
+    {%- endif %}
     RUN unzip {{ app_name }}.war -d {{ app_name }} && \
         rm {{ app_name }}.war
+    {%- if cleanaddress_enabled %}
+    RUN if [ -f /build_cleanaddress_conf/clnaddrd.ini ]; then \
+            cp -p /build_cleanaddress_conf/clnaddrd.ini /build/{{ app_name }}/WEB-INF/classes/clnaddrd.ini; \
+        fi
+    {%- endif %}
 
     WORKDIR /build/{{ app_name }}/WEB-INF/classes/
     COPY ["footer*.groovy", "/tmp/"]
@@ -137,6 +161,9 @@ COPY ["ojdbc8.jar", "/usr/local/tomcat/lib/"]
     COPY ["context.xml", "/usr/local/tomcat/conf/"]
     COPY ["server.xml", "/usr/local/tomcat/conf/"]
 {% endif %}
+{%- if cleanaddress_enabled %}
+    COPY --from=builder /build_cleanaddress_conf/ /usr/local/tomcat/conf/
+{%- endif %}
 
 WORKDIR /usr/local/tomcat/webapps
 COPY --from=builder /build/ ./

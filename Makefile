@@ -11,7 +11,9 @@ VPATH = conf vendor volumes/jenkins/war
 	jenkins haproxy \
 	apis ssb9 \
 	test \
-	clean prune
+	clean prune \
+	scripts scripts-context user \
+	sync-cleanaddress
 
 
 ## Compose command configuration ##
@@ -81,6 +83,12 @@ CONTEXTS_WAR_PREREQS = \
 	contexts/studentapi/StudentApi.war \
 	contexts/sturegss/StudentRegistrationSsb.war \
 
+# Services that support Runner EDQ CLEAN_Address integration at build time
+CLEANADDRESS_SUPPORTED_SERVICES = \
+	admincommon \
+	general_ss \
+	sss \
+
 # Miscellaneous additional prereq files
 CONTEXTS_ADDITIONAL_PREREQS = \
 	contexts/extz/xdb6.jar \
@@ -137,6 +145,14 @@ TOMCAT_DOCKERFILES = \
 # Include Makefile.local for environment-specific definitions and
 # configuration changes
 include Makefile.local
+
+# Fallback CLEAN_Address settings if omitted in Makefile.local
+CLEANADDRESS_SERVICES ?=
+CLEANADDRESS_PASSWORD ?=
+CLEANADDRESS_ADMIN_MODULES ?= clnaddr alumni finaid finance general payroll student
+
+# Normalize commas and whitespace in CLEANADDRESS_SERVICES
+CLEANADDRESS_ACTIVE_SERVICES = $(strip $(subst ,, ,$(CLEANADDRESS_SERVICES)))
 
 
 usage:
@@ -238,6 +254,8 @@ clean:
 	rm -f contexts/*/footer.groovy
 	rm -f contexts/*/banner_configuration.groovy
 	rm -f $(CONTEXTS_WAR_PREREQS)
+	rm -rf contexts/*/cleanaddress
+	rm -f contexts/*/apply_cleanaddress.sh
 	rm -f $(CONTEXTS_ADDITIONAL_PREREQS)
 	rm -f $(LOCAL_FILES)
 	rm -f $(TOMCAT_DOCKERFILES)
@@ -258,7 +276,7 @@ test:
 
 
 # Builds the scripts service; used in building other contexts
-scripts: scripts-context user
+scripts: compose.yaml scripts-context user
 	$(DOCKER_COMPOSE) build scripts
 
 
@@ -270,6 +288,7 @@ scripts-context: contexts/scripts/Dockerfile contexts/scripts/config.py
 # Create a prereq for each combination of tomcat context and tomcat prereq
 contexts: $(foreach tomcat,$(TOMCATS),$(foreach prereq,$(TOMCAT_PREREQS),contexts/$(tomcat)/$(prereq)))
 # Add additional prereqs to the `contexts` target
+contexts: sync-cleanaddress
 contexts: $(CONTEXTS_WAR_PREREQS)
 contexts: $(CONTEXTS_ADDITIONAL_PREREQS)
 contexts: $(LOCAL_FILES)
@@ -279,6 +298,53 @@ contexts: $(TOMCAT_DOCKERFILES)
 
 contexts/ema/EllucianMessagingAdapter.zip:
 	cp vendor/EllucianMessagingAdapter*.zip $@
+
+
+sync-cleanaddress:
+	@for svc in $(CLEANADDRESS_ACTIVE_SERVICES); do \
+		case " $(CLEANADDRESS_SUPPORTED_SERVICES) " in \
+			*" $$svc "*) ;; \
+			*) echo "[cleanaddress] ERROR: Unsupported service '$$svc' in CLEANADDRESS_SERVICES (supported: $(strip $(CLEANADDRESS_SUPPORTED_SERVICES)))" >&2; exit 1 ;; \
+		esac; \
+	done
+	@mkdir -p volumes/cleanaddress
+	@for ctx in $(CLEANADDRESS_SUPPORTED_SERVICES); do \
+		case " $(CLEANADDRESS_ACTIVE_SERVICES) " in \
+			*" $$ctx "*) \
+				if [ ! -f "contexts/$$ctx/apply_cleanaddress.sh" ] || ! cmp -s scripts/apply_cleanaddress.sh "contexts/$$ctx/apply_cleanaddress.sh"; then \
+					cp -p scripts/apply_cleanaddress.sh "contexts/$$ctx/apply_cleanaddress.sh"; \
+				fi; \
+				mkdir -p "contexts/$$ctx/cleanaddress"; \
+				for dst in contexts/$$ctx/cleanaddress/*; do \
+					[ -f "$$dst" ] || continue; \
+					base="$$(basename "$$dst")"; \
+					if [ ! -f "volumes/cleanaddress/$$base" ]; then \
+						rm -f "$$dst"; \
+					fi; \
+			done; \
+				for src in volumes/cleanaddress/*; do \
+					[ -f "$$src" ] || continue; \
+					base="$$(basename "$$src")"; \
+					base_lc="$$(printf '%s' "$$base" | tr '[:upper:]' '[:lower:]')"; \
+					match=0; \
+					case "$$ctx:$$base_lc" in \
+						*:clnaddrd.ini) match=1 ;; \
+						admincommon:clnbannerpages*) match=1 ;; \
+						general_ss:clnaddrssb*|general_ss:clnbannerssb*|general_ss:clnaddr_general_ssb*) match=1 ;; \
+						sss:clnaddr_student_ssb*|sss:clnaddrstudentssb*) match=1 ;; \
+					esac; \
+					if [ "$$match" = "1" ]; then \
+						if [ ! -f "contexts/$$ctx/cleanaddress/$$base" ] || ! cmp -s "$$src" "contexts/$$ctx/cleanaddress/$$base"; then \
+							cp -p "$$src" "contexts/$$ctx/cleanaddress/$$base"; \
+						fi; \
+					fi; \
+				done \
+				;; \
+			*) \
+				rm -rf "contexts/$$ctx/cleanaddress" "contexts/$$ctx/apply_cleanaddress.sh" \
+				;; \
+		esac; \
+	done
 
 
 # This rule says to copy any prereq within contexts/ from the `VPATH` directories 
@@ -331,6 +397,9 @@ $(LOCAL_FILES): $$(@).dist Makefile.local
 	@sed -i "s/\^PICTURES_PATH\^/$(PICTURES_PATH)/" $@
 	@sed -i "s/\^BANNER8_SS_URL\^/$(BANNER8_SS_URL)/" $@
 	@sed -i "s/\^BANNER8_SS_LOCALE_URL\^/$(BANNER8_SS_LOCALE_URL)/" $@
+	@sed -i "s/\^CLEANADDRESS_SERVICES\^/$(CLEANADDRESS_ACTIVE_SERVICES)/" $@
+	@sed -i "s,\^CLEANADDRESS_PASSWORD\^,$(CLEANADDRESS_PASSWORD)," $@
+	@sed -i "s/\^CLEANADDRESS_ADMIN_MODULES\^/$(strip $(CLEANADDRESS_ADMIN_MODULES))/" $@
 
 
 # This builds Tomcat Dockerfiles with the Dockerfile_tomcat.j2 template
@@ -338,7 +407,7 @@ $(TOMCAT_DOCKERFILES): \
 		contexts/scripts/make_tomcat_dockerfile.py \
 		contexts/scripts/Dockerfile_tomcat.j2 \
 		Makefile.local \
-		scripts-context
+		scripts
 	$(DOCKER_COMPOSE) run --rm scripts make_tomcat_dockerfile.py $@ > $@
 
 
