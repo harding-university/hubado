@@ -148,7 +148,7 @@ include Makefile.local
 
 # Fallback CLEAN_Address settings if omitted in Makefile.local
 CLEANADDRESS_SERVICES ?=
-CLEANADDRESS_PASSWORD ?=
+CLEANADDRESS_ZIP_PASSWORD ?=
 CLEANADDRESS_ADMIN_MODULES ?= clnaddr alumni finaid finance general payroll student
 
 # Normalize commas and whitespace in CLEANADDRESS_SERVICES
@@ -398,7 +398,7 @@ $(LOCAL_FILES): $$(@).dist Makefile.local
 	@sed -i "s/\^BANNER8_SS_URL\^/$(BANNER8_SS_URL)/" $@
 	@sed -i "s/\^BANNER8_SS_LOCALE_URL\^/$(BANNER8_SS_LOCALE_URL)/" $@
 	@sed -i "s/\^CLEANADDRESS_SERVICES\^/$(CLEANADDRESS_ACTIVE_SERVICES)/" $@
-	@sed -i "s,\^CLEANADDRESS_PASSWORD\^,$(CLEANADDRESS_PASSWORD)," $@
+	@sed -i "s,\^CLEANADDRESS_ZIP_PASSWORD\^,$(CLEANADDRESS_ZIP_PASSWORD)," $@
 	@sed -i "s/\^CLEANADDRESS_ADMIN_MODULES\^/$(strip $(CLEANADDRESS_ADMIN_MODULES))/" $@
 
 

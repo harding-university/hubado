@@ -9,7 +9,7 @@ from config import (
     CONTEXT_APPS,
     BANNER9_ROOT,
     CLEANADDRESS_ADMIN_MODULES,
-    CLEANADDRESS_PASSWORD,
+    CLEANADDRESS_ZIP_PASSWORD,
     CLEANADDRESS_SERVICES,
     HUBADO_HOST_UID,
     TIMEZONE,
@@ -49,7 +49,7 @@ print(
         hubado_host_uid=hubado_host_uid,
         timezone=timezone,
         cleanaddress_enabled=cleanaddress_enabled,
-        cleanaddress_password=CLEANADDRESS_PASSWORD,
+        cleanaddress_zip_password=CLEANADDRESS_ZIP_PASSWORD,
         cleanaddress_admin_modules=CLEANADDRESS_ADMIN_MODULES,
     )
 )

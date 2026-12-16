@@ -30,7 +30,7 @@ RUN yum install -y unzip
     COPY ["apply_cleanaddress.sh", "/tmp/apply_cleanaddress.sh"]
     COPY ["cleanaddress/", "/tmp/cleanaddress_zips/"]
     RUN CLEANADDRESS_ADMIN_MODULES="{{ cleanaddress_admin_modules }}" \
-        bash /tmp/apply_cleanaddress.sh "admincommon" "/build/BannerAdmin.ws" "{{ cleanaddress_password }}" && \
+        bash /tmp/apply_cleanaddress.sh "admincommon" "/build/BannerAdmin.ws" "{{ cleanaddress_zip_password }}" && \
         rm -rf /tmp/apply_cleanaddress.sh /tmp/cleanaddress_zips
     {%- endif %}
 {#
@@ -85,7 +85,7 @@ RUN yum install -y unzip
     {%- if cleanaddress_enabled %}
     COPY ["apply_cleanaddress.sh", "/tmp/apply_cleanaddress.sh"]
     COPY ["cleanaddress/", "/tmp/cleanaddress_zips/"]
-    RUN bash /tmp/apply_cleanaddress.sh "{{ context }}" "/build/{{ app_name }}.war" "{{ cleanaddress_password }}" && \
+    RUN bash /tmp/apply_cleanaddress.sh "{{ context }}" "/build/{{ app_name }}.war" "{{ cleanaddress_zip_password }}" && \
         rm -rf /tmp/apply_cleanaddress.sh /tmp/cleanaddress_zips
     {%- endif %}
     RUN unzip {{ app_name }}.war -d {{ app_name }} && \
