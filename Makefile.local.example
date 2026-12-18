@@ -52,7 +52,7 @@ BANNER8_SS_LOCALE_URL=['default' : 'https:\/\ssb.example.edu\/bann\/']
 # Space-separated list of services where Runner EDQ CLEAN_Address is enabled.
 # Supported services: admincommon general_ss sss (leave blank to disable all)
 CLEANADDRESS_SERVICES = admincommon general_ss sss
-CLEANADDRESS_ZIP_PASSWORD = password
+CLEANADDRESS_PASSWORD = password
 # Space-separated Admin plugin modules for admincommon (clnaddr is always included).
 # Available: clnaddr alumni finaid finance general payroll student name
 CLEANADDRESS_ADMIN_MODULES = clnaddr alumni finaid finance general payroll student

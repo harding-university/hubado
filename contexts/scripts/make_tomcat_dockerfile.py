@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import sys
 
 from jinja2 import Template
 
-from config import (
-    CONTEXT_APPS,
-    BANNER9_ROOT,
-    CLEANADDRESS_ADMIN_MODULES,
-    CLEANADDRESS_ZIP_PASSWORD,
-    CLEANADDRESS_SERVICES,
-    HUBADO_HOST_UID,
-    TIMEZONE,
-)
+from config import CONTEXT_APPS, BANNER9_ROOT, HUBADO_HOST_UID, TIMEZONE
 
 SUPPORTED_CLEANADDRESS_SERVICES = {"admincommon", "general_ss", "sss"}
 
@@ -25,9 +18,8 @@ app_name = CONTEXT_APPS[context][0]
 hubado_host_uid = HUBADO_HOST_UID
 timezone = TIMEZONE
 
-enabled_services = {
-    svc for svc in re.split(r"[\s,]+", CLEANADDRESS_SERVICES.strip()) if svc
-}
+raw_services = os.environ.get("CLEANADDRESS_SERVICES", "").strip()
+enabled_services = {svc for svc in re.split(r"[\s,]+", raw_services) if svc}
 invalid_services = enabled_services - SUPPORTED_CLEANADDRESS_SERVICES
 if invalid_services:
     sys.stderr.write(
@@ -49,7 +41,5 @@ print(
         hubado_host_uid=hubado_host_uid,
         timezone=timezone,
         cleanaddress_enabled=cleanaddress_enabled,
-        cleanaddress_zip_password=CLEANADDRESS_ZIP_PASSWORD,
-        cleanaddress_admin_modules=CLEANADDRESS_ADMIN_MODULES,
     )
 )

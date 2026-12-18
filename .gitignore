@@ -24,7 +24,6 @@ contexts/*/footer_*.properties
 contexts/*/banner_configuration.groovy
 
 contexts/ema/EllucianMessagingAdapter.zip
-contexts/*/cleanaddress/
 contexts/haproxy/haproxy.cfg
 contexts/scripts/config.py
 

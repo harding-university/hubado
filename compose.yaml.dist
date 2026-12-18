@@ -25,6 +25,12 @@ services:
     <<: *tomcat-service
     build:
       context: contexts/admincommon
+      additional_contexts: &cleanaddress-contexts
+        cleanaddress: ./volumes/cleanaddress
+        hubado_scripts: ./scripts
+      args:
+        CLEANADDRESS_PASSWORD: "^CLEANADDRESS_PASSWORD^"
+        CLEANADDRESS_ADMIN_MODULES: "^CLEANADDRESS_ADMIN_MODULES^"
 
   appnav:
     <<: *tomcat-service
@@ -64,6 +70,9 @@ services:
     <<: *tomcat-service
     build:
       context: contexts/general_ss
+      additional_contexts: *cleanaddress-contexts
+      args: &cleanaddress-args
+        CLEANADDRESS_PASSWORD: "^CLEANADDRESS_PASSWORD^"
     profiles: ["ssb9"]
 
   geneventss:
@@ -76,6 +85,8 @@ services:
     <<: *tomcat-service
     build:
       context: contexts/sss
+      additional_contexts: *cleanaddress-contexts
+      args: *cleanaddress-args
     profiles: ["ssb9"]
 
   sturegss:

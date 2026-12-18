@@ -3,109 +3,60 @@ set -euo pipefail
 
 CONTEXT="${1:?Missing context name}"
 TARGET_PATH="${2:?Missing target WAR or webapp path}"
-ZIP_PASS="${3:-}"
-ZIP_DIR="/tmp/cleanaddress_zips"
-CONF_STAGE_DIR="/build_cleanaddress_conf"
+ZIP_PASS="${3:-${CLEANADDRESS_PASSWORD:-}}"
+ZIP_DIR="${CLEANADDRESS_ZIPS_DIR:-/tmp/cleanaddress_zips}"
 MARKER="# CLEAN_Address STARTS HERE"
 
-mkdir -p "$CONF_STAGE_DIR"
-
 extract_zip() {
-  local archive="$1"
-  local dest="$2"
-  local pass="${3:-}"
+  local archive="$1" dest="$2" pass="${3:-}"
   mkdir -p "$dest"
-
-  if command -v 7zz >/dev/null 2>&1; then
-    7zz x ${pass:+"-p${pass}"} -y "$archive" "-o${dest}" >/dev/null
-  elif command -v 7z >/dev/null 2>&1; then
-    7z x ${pass:+"-p${pass}"} -y "$archive" "-o${dest}" >/dev/null
-  elif command -v 7za >/dev/null 2>&1; then
-    7za x ${pass:+"-p${pass}"} -y "$archive" "-o${dest}" >/dev/null
-  elif [[ -n "$pass" ]] && unzip -P "$pass" -o -q "$archive" -d "$dest" 2>/dev/null; then
-    :
-  elif [[ -z "$pass" ]] && unzip -o -q "$archive" -d "$dest" 2>/dev/null; then
-    :
+  if command -v bsdtar >/dev/null 2>&1; then
+    bsdtar --no-same-owner --no-same-permissions ${pass:+--passphrase "$pass"} -xf "$archive" -C "$dest"
   else
-    rm -rf "${dest:?}"/*
-    bsdtar ${pass:+--passphrase "$pass"} -xf "$archive" -C "$dest"
+    unzip ${pass:+-P "$pass"} -o -q "$archive" -d "$dest"
   fi
 }
 
-# Convert a numeric dot-separated version (e.g. "9.27.2.1" or "9.37") into an
-# 8-segment, 16-digit zero-padded canonical key so semantic comparisons hold:
-#   9.37     == 9.37.0   == 9.37.0.0
-#   9.27.2.1 <  9.27.2.2 <  9.27.3
-#   9.9      <  9.10     <  9.37
-version_to_key() {
-  local v="$1"
-  awk -v ver="$v" 'BEGIN {
-    n = split(ver, parts, ".")
-    max_seg = 8
-    out = ""
-    for (i = 1; i <= max_seg; i++) {
-      seg = (i <= n && parts[i] ~ /^[0-9]+$/) ? parts[i] : "0"
-      padded = substr("0000000000000000" seg, length(seg) + 1)
-      out = (i == 1) ? padded : out "." padded
-    }
-    print out
-  }'
+# Normalize version string: extract leading numeric dot-separated version and
+# strip trailing .0 segments (so 9.37 == 9.37.0 and 9.27.2.0 == 9.27.2).
+norm_ver() {
+  printf '%s\n' "$1" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p' | sed -E 's/(\.0)+$//'
 }
 
-key_lt() {
-  local LC_ALL=C
-  [[ "$1" < "$2" ]]
+# Extract canonical major.minor family (e.g. "9.27.2.1" -> "9.27", "9.37" -> "9.37")
+# so out-of-band patches fall back within the same release train without
+# crossing feature releases (such as applying 9.37 onto a 9.38 WAR).
+major_minor() {
+  awk -F. '{ printf "%d.%d\n", ($1 + 0), ($2 + 0) }' <<< "$1"
 }
 
-extract_leading_version() {
-  local s="$1"
-  echo "$s" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p'
-}
-
-# Stage and validate clnaddrd.ini if present in volumes/cleanaddress/
-stage_clnaddrd_ini() {
-  local classes_dir="${1:-}"
-  local ini_src=""
+# Validate optional reference clnaddrd.ini in volumes/cleanaddress/ at build time
+# without copying it into Stage 2 (Tomcat communicates via Oracle JDBC; only the
+# external clnaddrd daemon host or CLEAN_ADDRESS_BANNER_UE reads clnaddrd.ini).
+validate_clnaddrd_ini() {
+  local ini_src
   ini_src="$(find "$ZIP_DIR" -maxdepth 1 -type f -iname 'clnaddrd.ini' | head -n 1)"
+  [[ -z "$ini_src" ]] && return 0
 
-  if [[ -z "$ini_src" || ! -f "$ini_src" ]]; then
-    echo "[cleanaddress] No clnaddrd.ini found in volumes/cleanaddress/; skipping ini copy."
-    return 0
-  fi
+  echo "[cleanaddress] Validating reference clnaddrd.ini from volumes/cleanaddress/ (ensure these settings are active on the clnaddrd daemon host or CLEAN_ADDRESS_BANNER_UE)..."
 
-  echo "[cleanaddress] Found clnaddrd.ini; staging to /usr/local/tomcat/conf/clnaddrd.ini and WEB-INF/classes/..."
-  tr -d '\r' < "$ini_src" > "${CONF_STAGE_DIR}/clnaddrd.ini"
-  chmod 0644 "${CONF_STAGE_DIR}/clnaddrd.ini"
-
-  if [[ -n "$classes_dir" && -d "$classes_dir" ]]; then
-    cp -p "${CONF_STAGE_DIR}/clnaddrd.ini" "${classes_dir}/clnaddrd.ini"
-  fi
-
-  # Validate recommended Banner 9 suggestion list parameters
   check_ini_param() {
-    local key="$1"
-    local expected="$2"
-    local val
-    val=$(awk -F'=' -v k="$key" '
+    local key="$1" expected="$2" val
+    val=$(tr -d '\r' < "$ini_src" | awk -F'=' -v k="$key" '
       /^[[:space:]]*#/ { next }
       {
-        lhs = $1
-        gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+        lhs = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
         if (tolower(lhs) == tolower(k)) {
-          rhs = $2
-          sub(/#.*/, "", rhs)
-          gsub(/^[[:space:]]+|[[:space:]]+$/, "", rhs)
+          rhs = $2; sub(/#.*/, "", rhs); gsub(/^[[:space:]]+|[[:space:]]+$/, "", rhs)
           val = rhs
         }
       }
       END { print val }
-    ' "${CONF_STAGE_DIR}/clnaddrd.ini")
+    ')
 
-    if [[ "$expected" == "nonzero" ]]; then
-      if [[ -z "$val" || "$val" == "0" ]]; then
-        echo "[cleanaddress] WARNING: clnaddrd.ini '${key}' is '${val:-unset}' (Banner 9 guides recommend ErrorSuggestCount = 10)." >&2
-      fi
-    elif [[ "$val" != "$expected" ]]; then
+    if [[ "$expected" == "nonzero" && ( -z "$val" || "$val" == "0" ) ]]; then
+      echo "[cleanaddress] WARNING: clnaddrd.ini '${key}' is '${val:-unset}' (Banner 9 guides recommend ErrorSuggestCount = 10)." >&2
+    elif [[ "$expected" != "nonzero" && "$val" != "$expected" ]]; then
       echo "[cleanaddress] WARNING: clnaddrd.ini '${key}' is '${val:-unset}' (Banner 9 guides recommend ${key} = ${expected})." >&2
     fi
   }
@@ -129,53 +80,44 @@ if [[ "$CONTEXT" == "admincommon" ]]; then
     exit 1
   fi
 
-  stage_clnaddrd_ini "$CLASSES_DIR"
+  validate_clnaddrd_ini
 
-  # Pick the highest-version clnbannerpages* archive available
-  ZIP_FILE=""
-  BEST_ADMIN_KEY=""
-  BEST_ADMIN_SCORE=-1
-  while IFS= read -r -d '' cand; do
-    base="$(basename "$cand")"
-    base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
-    no_ext="${base_lc%.zip}"
+  # Select highest-version clnbannerpages* archive, preferring clean filenames over "(1)" copies
+  ADMIN_CANDIDATES=()
+  while IFS= read -r -d '' cand_path; do
+    base="$(basename "$cand_path")"
+    no_ext="${base,,}"
+    no_ext="${no_ext%.zip}"
     rem="${no_ext#clnbannerpages}"
     rem="${rem#_}"
     rem="${rem#-}"
-    cver="$(extract_leading_version "$rem")"
-    [[ -z "$cver" ]] && cver="0"
-    ckey="$(version_to_key "$cver")"
-    cscore=0
-    [[ "$rem" == "$cver" ]] && cscore=10
-    if [[ -z "$BEST_ADMIN_KEY" ]] || key_lt "$BEST_ADMIN_KEY" "$ckey" || { [[ "$ckey" == "$BEST_ADMIN_KEY" ]] && (( cscore > BEST_ADMIN_SCORE )); }; then
-      BEST_ADMIN_KEY="$ckey"
-      BEST_ADMIN_SCORE=$cscore
-      ZIP_FILE="$cand"
-    fi
-  done < <(find "$ZIP_DIR" -maxdepth 1 -type f -iname 'clnbannerpages*' -print0 | LC_ALL=C sort -z)
+    c_raw="$(printf '%s\n' "$rem" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p')"
+    c_norm="$(norm_ver "${c_raw:-0}")"
+    clean_flag=0; [[ -n "$c_raw" && "$rem" == "$c_raw" ]] && clean_flag=1
+    ADMIN_CANDIDATES+=("$(printf '%s\t%d\t%s' "${c_norm:-0}" "$clean_flag" "$cand_path")")
+  done < <(find "$ZIP_DIR" -maxdepth 1 -type f -iname 'clnbannerpages*' -print0)
 
-  if [[ -z "$ZIP_FILE" ]]; then
+  if [[ "${#ADMIN_CANDIDATES[@]}" -eq 0 ]]; then
     echo "[cleanaddress] ERROR: No clnbannerpages*.zip found in volumes/cleanaddress/ for admincommon." >&2
     exit 1
   fi
 
+  BEST_ADMIN="$(printf '%s\n' "${ADMIN_CANDIDATES[@]}" | LC_ALL=C sort -t$'\t' -k1,1V -k2,2n | tail -n 1)"
+  IFS=$'\t' read -r _ _ ZIP_FILE <<< "$BEST_ADMIN"
   echo "[cleanaddress] Using Admin plugins archive: $(basename "$ZIP_FILE")"
 
   WORK_DIR="$(mktemp -d /tmp/cleanaddress_admin.XXXXXX)"
   trap 'rm -rf "$WORK_DIR"' EXIT
 
   extract_zip "$ZIP_FILE" "$WORK_DIR/outer" "$ZIP_PASS"
-
-  # Remove any stale Runner EDQ plugin jars from WEB-INF/lib
   rm -f "${LIB_DIR}/com.runnertech.ext."*.jar "${LIB_DIR}/clnaddr.ext."*.jar
 
-  # Always include core 'clnaddr' plus configured modules from Makefile.local
   RAW_MODULES="clnaddr ${CLEANADDRESS_ADMIN_MODULES:-finaid finance general payroll student}"
   declare -A SEEN_MODS=()
   COPIED_COUNT=0
 
   for mod in ${RAW_MODULES//,/ }; do
-    mod_lc="$(printf '%s' "$mod" | tr '[:upper:]' '[:lower:]')"
+    mod_lc="${mod,,}"
     [[ -z "$mod_lc" || -n "${SEEN_MODS[$mod_lc]:-}" ]] && continue
     SEEN_MODS[$mod_lc]=1
 
@@ -188,10 +130,7 @@ if [[ "$CONTEXT" == "admincommon" ]]; then
       name)    ZIP_PATTERN="release-Admin-CLNNameExt-*.zip" ;;
       payroll) ZIP_PATTERN="release-Admin-CLNPayrollExt-*.zip" ;;
       student) ZIP_PATTERN="release-Admin-CLNStudentExt-*.zip" ;;
-      *)
-        echo "[cleanaddress] ERROR: Unknown module '${mod_lc}' in CLEANADDRESS_ADMIN_MODULES." >&2
-        exit 1
-        ;;
+      *) echo "[cleanaddress] ERROR: Unknown module '${mod_lc}' in CLEANADDRESS_ADMIN_MODULES." >&2; exit 1 ;;
     esac
 
     MOD_ZIP="$(find "$WORK_DIR/outer" -type f -iname "$ZIP_PATTERN" | head -n 1)"
@@ -220,24 +159,10 @@ if [[ "$CONTEXT" == "admincommon" ]]; then
   sed -i 's/\r$//' "$CONFIG_PROPS"
   if grep -qE '^[[:space:]]*plugins[[:space:]]*=' "$CONFIG_PROPS"; then
     if ! grep -E '^[[:space:]]*plugins[[:space:]]*=' "$CONFIG_PROPS" | grep -qF 'com.runnertech.ext'; then
-      if grep -qE '^[[:space:]]*plugins[[:space:]]*=[[:space:]]*$' "$CONFIG_PROPS"; then
-        sed -i -E 's|^([[:space:]]*plugins[[:space:]]*=).*|\1com.runnertech.ext|' "$CONFIG_PROPS"
-      else
-        sed -i -E 's|^([[:space:]]*plugins[[:space:]]*=.*[^[:space:]])[[:space:]]*$|\1,com.runnertech.ext|' "$CONFIG_PROPS"
-      fi
+      sed -i -E 's|^([[:space:]]*plugins[[:space:]]*=[[:space:]]*)$|\1com.runnertech.ext|; t; s|^([[:space:]]*plugins[[:space:]]*=.*[^[:space:]])[[:space:]]*$|\1,com.runnertech.ext|' "$CONFIG_PROPS"
     fi
   else
-    TMP_PROPS="$(mktemp)"
-    {
-      echo "##############################"
-      echo "# Plugins Definition"
-      echo "##############################"
-      echo "plugins=com.runnertech.ext"
-      echo ""
-      cat "$CONFIG_PROPS"
-    } > "$TMP_PROPS"
-    cat "$TMP_PROPS" > "$CONFIG_PROPS"
-    rm -f "$TMP_PROPS"
+    printf '\n# Plugins Definition\nplugins=com.runnertech.ext\n' >> "$CONFIG_PROPS"
   fi
   chmod 0644 "$CONFIG_PROPS"
 
@@ -254,7 +179,7 @@ if [[ ! -f "$WAR_FILE" ]]; then
   exit 1
 fi
 
-stage_clnaddrd_ini ""
+validate_clnaddrd_ini
 
 if { unzip -p "$WAR_FILE" assets/manifest.properties 2>/dev/null || true; } | grep -qF "$MARKER"; then
   echo "[cleanaddress] $WAR_FILE already contains CLEAN_Address integration; skipping."
@@ -262,156 +187,94 @@ if { unzip -p "$WAR_FILE" assets/manifest.properties 2>/dev/null || true; } | gr
 fi
 
 extract_war_version() {
-  local war="$1"
-  local ver=""
-  local path
-
+  local war="$1" ver="" path
   for path in "WEB-INF/classes/META-INF/grails.build.info" "META-INF/grails.build.info"; do
-    ver=$({ unzip -p "$war" "$path" 2>/dev/null || true; } \
-      | tr -d '\r' \
+    ver=$({ unzip -p "$war" "$path" 2>/dev/null || true; } | tr -d '\r' \
       | awk -F'=' '/^[[:space:]]*info\.app\.version[[:space:]]*=/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
-    if [[ -n "$ver" && "$ver" != "unspecified" ]]; then
-      echo "$ver"
-      return 0
-    fi
+    [[ -n "$ver" && "$ver" != "unspecified" ]] && { echo "$ver"; return 0; }
   done
-
   for path in "WEB-INF/application.properties" "WEB-INF/classes/application.properties"; do
-    ver=$({ unzip -p "$war" "$path" 2>/dev/null || true; } \
-      | tr -d '\r' \
+    ver=$({ unzip -p "$war" "$path" 2>/dev/null || true; } | tr -d '\r' \
       | awk -F'=' '/^[[:space:]]*app\.version[[:space:]]*=/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
-    if [[ -n "$ver" && "$ver" != "unspecified" ]]; then
-      echo "$ver"
-      return 0
-    fi
+    [[ -n "$ver" && "$ver" != "unspecified" ]] && { echo "$ver"; return 0; }
   done
-
-  ver=$({ unzip -p "$war" "META-INF/MANIFEST.MF" 2>/dev/null || true; } \
-    | tr -d '\r' \
+  ver=$({ unzip -p "$war" "META-INF/MANIFEST.MF" 2>/dev/null || true; } | tr -d '\r' \
     | awk -F':' '/^(Grails-App-Version|Banner-App-Version|Implementation-Version|Specification-Version):/ {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2; exit}')
-  if [[ -n "$ver" && "$ver" != "unspecified" ]]; then
-    echo "$ver"
-    return 0
-  fi
-
+  [[ -n "$ver" && "$ver" != "unspecified" ]] && { echo "$ver"; return 0; }
   return 1
 }
 
 RAW_VERSION="$(extract_war_version "$WAR_FILE" || true)"
-WAR_CLEAN_VER="$(extract_leading_version "$RAW_VERSION")"
-if [[ -z "$RAW_VERSION" || -z "$WAR_CLEAN_VER" ]]; then
+WAR_NORM="$(norm_ver "$RAW_VERSION")"
+if [[ -z "$RAW_VERSION" || -z "$WAR_NORM" ]]; then
   echo "[cleanaddress] ERROR: Unable to detect numeric Banner version inside $WAR_FILE (found: '${RAW_VERSION:-none}')" >&2
   exit 1
 fi
-
-WAR_MAJOR="${WAR_CLEAN_VER%%.*}"
-WAR_KEY="$(version_to_key "$WAR_CLEAN_VER")"
-echo "[cleanaddress] Detected $CONTEXT WAR version: $RAW_VERSION"
+WAR_FAMILY="$(major_minor "$WAR_NORM")"
+echo "[cleanaddress] Detected $CONTEXT WAR version: $RAW_VERSION (release family ${WAR_FAMILY}.x)"
 
 case "$CONTEXT" in
-  general_ss)
-    PREFIXES=("clnaddrssb_" "clnbannerssb_" "clnaddr_general_ssb_")
-    ;;
-  sss)
-    PREFIXES=("clnaddr_student_ssb_" "clnaddrstudentssb_")
-    ;;
-  *)
-    echo "[cleanaddress] Context '$CONTEXT' is not configured for CLEAN_Address; skipping."
-    exit 0
-    ;;
+  general_ss) PREFIXES=("clnaddrssb_" "clnbannerssb_" "clnaddr_general_ssb_") ;;
+  sss)        PREFIXES=("clnaddr_student_ssb_" "clnaddrstudentssb_") ;;
+  *)          echo "[cleanaddress] Context '$CONTEXT' is not configured for CLEAN_Address; skipping."; exit 0 ;;
 esac
 
-# Scan candidate archives:
-#   1. Prefer an exact semantic version match (e.g. 9.37 == 9.37.0).
-#   2. If no exact match exists (such as after an Ellucian out-of-band patch
-#      where Runner EDQ did not issue a new archive), fall back to the highest
-#      available archive version <= the WAR version within the same major release.
-BEST_EXACT_FILE=""
-BEST_EXACT_VER=""
-BEST_EXACT_SCORE=-1
-
-BEST_PREV_FILE=""
-BEST_PREV_VER=""
-BEST_PREV_KEY=""
-BEST_PREV_SCORE=-1
-
+# Select exact match or closest previous patch release (<= WAR_NORM within the
+# same major.minor family, e.g. 9.27.* or 9.37.*) via GNU sort -V.
 NEWER_FILES=()
+OTHER_FAMILY_FILES=()
+CANDIDATES=()
 
 while IFS= read -r -d '' cand_path; do
   base="$(basename "$cand_path")"
-  base_lc="$(printf '%s' "$base" | tr '[:upper:]' '[:lower:]')"
-  [[ "$base_lc" == "clnaddrd.ini" ]] && continue
+  no_ext="${base,,}"
+  no_ext="${no_ext%.zip}"
+  [[ "$no_ext" == "clnaddrd.ini" ]] && continue
 
-  no_ext="$base_lc"
-  if [[ "$no_ext" == *.zip ]]; then
-    no_ext="${no_ext%.zip}"
-  fi
-
-  cand_ver=""
-  rem=""
-  p_idx=0
-  matched_p_idx=0
+  cand_raw="" rem="" p_rank=0 idx=0
   for prefix in "${PREFIXES[@]}"; do
-    p_idx=$((p_idx + 1))
+    idx=$((idx + 1))
     if [[ "$no_ext" == "${prefix}"* ]]; then
       rem="${no_ext#${prefix}}"
-      cand_ver="$(extract_leading_version "$rem")"
-      matched_p_idx=$p_idx
+      cand_raw="$(printf '%s\n' "$rem" | sed -nE 's/^([0-9]+(\.[0-9]+)*).*/\1/p')"
+      p_rank=$((10 - idx))
       break
     fi
   done
 
-  [[ -z "$cand_ver" ]] && continue
-  cand_major="${cand_ver%%.*}"
-  [[ "$cand_major" != "$WAR_MAJOR" ]] && continue
+  cand_norm="$(norm_ver "$cand_raw")"
+  [[ -z "$cand_norm" ]] && continue
 
-  cand_key="$(version_to_key "$cand_ver")"
+  cand_family="$(major_minor "$cand_norm")"
+  if [[ "$cand_family" != "$WAR_FAMILY" ]]; then
+    OTHER_FAMILY_FILES+=("$base")
+    continue
+  fi
 
-  # Tie-breaker score when two files share the same semantic version:
-  #   +100 if exact literal match to WAR_CLEAN_VER
-  #   +50  if filename has no extra suffix (prefers clean .zip over " (1).zip")
-  #   +1..9 for primary prefix order
-  score=$((10 - matched_p_idx))
-  [[ "$cand_ver" == "$WAR_CLEAN_VER" ]] && score=$((score + 100))
-  [[ "$rem" == "$cand_ver" ]] && score=$((score + 50))
-
-  if [[ "$cand_key" == "$WAR_KEY" ]]; then
-    if (( score > BEST_EXACT_SCORE )); then
-      BEST_EXACT_SCORE=$score
-      BEST_EXACT_FILE="$cand_path"
-      BEST_EXACT_VER="$cand_ver"
-    fi
-  elif key_lt "$cand_key" "$WAR_KEY"; then
-    if [[ -z "$BEST_PREV_KEY" ]] \
-       || key_lt "$BEST_PREV_KEY" "$cand_key" \
-       || { [[ "$cand_key" == "$BEST_PREV_KEY" ]] && (( score > BEST_PREV_SCORE )); }; then
-      BEST_PREV_KEY="$cand_key"
-      BEST_PREV_FILE="$cand_path"
-      BEST_PREV_VER="$cand_ver"
-      BEST_PREV_SCORE=$score
-    fi
+  if printf '%s\n%s\n' "$cand_norm" "$WAR_NORM" | LC_ALL=C sort -V -C; then
+    clean_flag=0; [[ "$rem" == "$cand_raw" ]] && clean_flag=1
+    exact_str=0; [[ "$cand_raw" == "$RAW_VERSION" ]] && exact_str=1
+    CANDIDATES+=("$(printf '%s\t%d\t%d\t%d\t%s\t%s' "$cand_norm" "$exact_str" "$clean_flag" "$p_rank" "$cand_raw" "$cand_path")")
   else
     NEWER_FILES+=("$base")
   fi
-done < <(find "$ZIP_DIR" -maxdepth 1 -type f -print0 | LC_ALL=C sort -z)
+done < <(find "$ZIP_DIR" -maxdepth 1 -type f -print0)
 
-ZIP_FILE=""
-MATCHED_VER=""
-if [[ -n "$BEST_EXACT_FILE" ]]; then
-  ZIP_FILE="$BEST_EXACT_FILE"
-  MATCHED_VER="$BEST_EXACT_VER"
-  echo "[cleanaddress] Found exact matching archive: $(basename "$ZIP_FILE") (version $MATCHED_VER)"
-elif [[ -n "$BEST_PREV_FILE" ]]; then
-  ZIP_FILE="$BEST_PREV_FILE"
-  MATCHED_VER="$BEST_PREV_VER"
-  echo "[cleanaddress] WARNING: No exact CLEAN_Address archive found for $CONTEXT $RAW_VERSION; falling back to closest previous version: $(basename "$ZIP_FILE") (version $MATCHED_VER)" >&2
-else
-  echo "[cleanaddress] ERROR: No matching or previous CLEAN_Address archive found in volumes/cleanaddress/ for $CONTEXT version $RAW_VERSION." >&2
-  if [[ "${#NEWER_FILES[@]}" -gt 0 ]]; then
-    echo "[cleanaddress] Note: Found newer archive(s) (${NEWER_FILES[*]}), which were skipped because their version exceeds WAR version $RAW_VERSION." >&2
-  fi
-  echo "[cleanaddress] Expected ${PREFIXES[0]}${WAR_CLEAN_VER}.zip (or an earlier ${WAR_MAJOR}.x release) in volumes/cleanaddress/." >&2
+if [[ "${#CANDIDATES[@]}" -eq 0 ]]; then
+  echo "[cleanaddress] ERROR: No matching ${WAR_FAMILY}.x CLEAN_Address archive found in volumes/cleanaddress/ for $CONTEXT version $RAW_VERSION." >&2
+  [[ "${#NEWER_FILES[@]}" -gt 0 ]] && echo "[cleanaddress] Note: Skipped newer ${WAR_FAMILY}.x archive(s) (${NEWER_FILES[*]}) exceeding WAR version $RAW_VERSION." >&2
+  [[ "${#OTHER_FAMILY_FILES[@]}" -gt 0 ]] && echo "[cleanaddress] Note: Skipped archive(s) from other major.minor feature releases (${OTHER_FAMILY_FILES[*]})." >&2
+  echo "[cleanaddress] Expected ${PREFIXES[0]}${RAW_VERSION}.zip (or an earlier ${WAR_FAMILY}.x patch release) in volumes/cleanaddress/." >&2
   exit 1
+fi
+
+BEST_ROW="$(printf '%s\n' "${CANDIDATES[@]}" | LC_ALL=C sort -t$'\t' -k1,1V -k2,2n -k3,3n -k4,4n | tail -n 1)"
+IFS=$'\t' read -r MATCHED_NORM _ _ _ MATCHED_VER ZIP_FILE <<< "$BEST_ROW"
+
+if [[ "$MATCHED_NORM" == "$WAR_NORM" ]]; then
+  echo "[cleanaddress] Found exact matching archive: $(basename "$ZIP_FILE") (version $MATCHED_VER)"
+else
+  echo "[cleanaddress] WARNING: No exact CLEAN_Address archive found for $CONTEXT $RAW_VERSION; falling back to closest ${WAR_FAMILY}.x version: $(basename "$ZIP_FILE") (version $MATCHED_VER)" >&2
 fi
 
 WORK_DIR="$(mktemp -d /tmp/cleanaddress_ssb.XXXXXX)"
@@ -429,18 +292,31 @@ fi
 PATCH_DIR="$(dirname "$PATCH_SCRIPT")"
 if [[ ! -d "$PATCH_DIR/assets" ]]; then
   ASSETS_DIR="$(find "$WORK_DIR" -type d -name 'assets' ! -path '*/__MACOSX/*' | head -n 1)"
-  if [[ -n "$ASSETS_DIR" ]]; then
-    PATCH_DIR="$(dirname "$ASSETS_DIR")"
-  fi
+  [[ -n "$ASSETS_DIR" ]] && PATCH_DIR="$(dirname "$ASSETS_DIR")"
 fi
 
-sed -i 's/\r$//' "$PATCH_SCRIPT"
-sed -i 's|</dev/tty||g' "$PATCH_SCRIPT"
+sed -i 's/\r$//; s|</dev/tty||g' "$PATCH_SCRIPT"
 chmod +x "$PATCH_SCRIPT"
+
+# Run config_clnbanner_ssb.sh as a black box while intercepting its redundant
+# ~300 MB WAR backup copy inside the disposable builder stage.
+REAL_CP="$(command -v cp)"
+mkdir -p "$WORK_DIR/bin"
+cat > "$WORK_DIR/bin/cp" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "\$CLEANADDRESS_TARGET_WAR" ]]; then
+    echo "[cleanaddress] Skipping redundant WAR backup copy in builder stage."
+    exit 0
+  fi
+done
+exec "$REAL_CP" "\$@"
+EOF
+chmod +x "$WORK_DIR/bin/cp"
 
 (
   cd "$PATCH_DIR"
-  bash "$PATCH_SCRIPT" "$WAR_FILE"
+  PATH="$WORK_DIR/bin:$PATH" CLEANADDRESS_TARGET_WAR="$WAR_FILE" bash "$PATCH_SCRIPT" "$WAR_FILE"
 )
 
 rm -f "${WAR_FILE}-"*
