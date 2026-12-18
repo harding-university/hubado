@@ -30,42 +30,6 @@ major_minor() {
   awk -F. '{ printf "%d.%d\n", ($1 + 0), ($2 + 0) }' <<< "$1"
 }
 
-# Validate optional reference clnaddrd.ini in volumes/cleanaddress/ at build time
-# without copying it into Stage 2 (Tomcat communicates via Oracle JDBC; only the
-# external clnaddrd daemon host or CLEAN_ADDRESS_BANNER_UE reads clnaddrd.ini).
-validate_clnaddrd_ini() {
-  local ini_src
-  ini_src="$(find "$ZIP_DIR" -maxdepth 1 -type f -iname 'clnaddrd.ini' | head -n 1)"
-  [[ -z "$ini_src" ]] && return 0
-
-  echo "[cleanaddress] Validating reference clnaddrd.ini from volumes/cleanaddress/ (ensure these settings are active on the clnaddrd daemon host or CLEAN_ADDRESS_BANNER_UE)..."
-
-  check_ini_param() {
-    local key="$1" expected="$2" val
-    val=$(tr -d '\r' < "$ini_src" | awk -F'=' -v k="$key" '
-      /^[[:space:]]*#/ { next }
-      {
-        lhs = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
-        if (tolower(lhs) == tolower(k)) {
-          rhs = $2; sub(/#.*/, "", rhs); gsub(/^[[:space:]]+|[[:space:]]+$/, "", rhs)
-          val = rhs
-        }
-      }
-      END { print val }
-    ')
-
-    if [[ "$expected" == "nonzero" && ( -z "$val" || "$val" == "0" ) ]]; then
-      echo "[cleanaddress] WARNING: clnaddrd.ini '${key}' is '${val:-unset}' (Banner 9 guides recommend ErrorSuggestCount = 10)." >&2
-    elif [[ "$expected" != "nonzero" && "$val" != "$expected" ]]; then
-      echo "[cleanaddress] WARNING: clnaddrd.ini '${key}' is '${val:-unset}' (Banner 9 guides recommend ${key} = ${expected})." >&2
-    fi
-  }
-
-  check_ini_param "ErrorSuggestCount" "nonzero"
-  check_ini_param "VerboseSuggestList" "1"
-  check_ini_param "IncludeSuggestHeader" "1"
-}
-
 # ==============================================================================
 # 1. Banner Admin Common (BannerAdmin.ws plugins)
 # ==============================================================================
@@ -79,8 +43,6 @@ if [[ "$CONTEXT" == "admincommon" ]]; then
     echo "[cleanaddress] ERROR: Expected unpacked BannerAdmin.ws at $WEBAPP_DIR" >&2
     exit 1
   fi
-
-  validate_clnaddrd_ini
 
   # Select highest-version clnbannerpages* archive, preferring clean filenames over "(1)" copies
   ADMIN_CANDIDATES=()
@@ -179,8 +141,6 @@ if [[ ! -f "$WAR_FILE" ]]; then
   exit 1
 fi
 
-validate_clnaddrd_ini
-
 if { unzip -p "$WAR_FILE" assets/manifest.properties 2>/dev/null || true; } | grep -qF "$MARKER"; then
   echo "[cleanaddress] $WAR_FILE already contains CLEAN_Address integration; skipping."
   exit 0
@@ -229,7 +189,6 @@ while IFS= read -r -d '' cand_path; do
   base="$(basename "$cand_path")"
   no_ext="${base,,}"
   no_ext="${no_ext%.zip}"
-  [[ "$no_ext" == "clnaddrd.ini" ]] && continue
 
   cand_raw="" rem="" p_rank=0 idx=0
   for prefix in "${PREFIXES[@]}"; do
