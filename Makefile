@@ -2,6 +2,7 @@
 
 # Needed to use variables in prereqs, such as for the `contexts` target
 .SECONDEXPANSION:
+.DELETE_ON_ERROR:
 
 # Directories to copy files from (general make feature, not specific to this file)
 VPATH = conf vendor volumes/jenkins/war
@@ -11,7 +12,8 @@ VPATH = conf vendor volumes/jenkins/war
 	jenkins haproxy \
 	apis ssb9 \
 	test \
-	clean prune
+	clean prune \
+	scripts scripts-context user
 
 
 ## Compose command configuration ##
@@ -138,6 +140,11 @@ TOMCAT_DOCKERFILES = \
 # configuration changes
 include Makefile.local
 
+# Fallback CLEAN_Address settings if omitted in Makefile.local
+CLEANADDRESS_SERVICES ?=
+CLEANADDRESS_PASSWORD ?=
+CLEANADDRESS_ADMIN_MODULES ?= clnaddr alumni finaid finance general payroll student
+
 
 usage:
 	@echo "usage: make [command]"
@@ -181,15 +188,15 @@ usage:
 	@echo "    	Removes Docker caches"
 
 
-# Builds the images in AUTO_PROFILES
+# Builds the images in AUTO_PROFILES (or specific SERVICES="...")
 images: contexts
-	$(DOCKER_COMPOSE) $(AUTO_PROFILES) build
+	$(DOCKER_COMPOSE) $(if $(SERVICES),--profile "*",$(AUTO_PROFILES)) build $(SERVICES)
 
 
 # Rebuilds the images in AUTO_PROFILES, pulling latest base image and
 # updating dependencies
 update-images: contexts
-	$(DOCKER_COMPOSE) $(AUTO_PROFILES)  build --no-cache --pull
+	$(DOCKER_COMPOSE) $(if $(SERVICES),--profile "*",$(AUTO_PROFILES)) build --no-cache --pull $(SERVICES)
 
 
 up: $(LOCAL_FILES)
@@ -258,7 +265,7 @@ test:
 
 
 # Builds the scripts service; used in building other contexts
-scripts: scripts-context user
+scripts: compose.yaml scripts-context user
 	$(DOCKER_COMPOSE) build scripts
 
 
@@ -331,6 +338,8 @@ $(LOCAL_FILES): $$(@).dist Makefile.local
 	@sed -i "s/\^PICTURES_PATH\^/$(PICTURES_PATH)/" $@
 	@sed -i "s/\^BANNER8_SS_URL\^/$(BANNER8_SS_URL)/" $@
 	@sed -i "s/\^BANNER8_SS_LOCALE_URL\^/$(BANNER8_SS_LOCALE_URL)/" $@
+	@sed -i "s,\^CLEANADDRESS_PASSWORD\^,$(subst &,\&,$(subst \,,\\,,$(CLEANADDRESS_PASSWORD)))," $@
+	@sed -i "s/\^CLEANADDRESS_ADMIN_MODULES\^/$(strip $(CLEANADDRESS_ADMIN_MODULES))/" $@
 
 
 # This builds Tomcat Dockerfiles with the Dockerfile_tomcat.j2 template
@@ -338,8 +347,9 @@ $(TOMCAT_DOCKERFILES): \
 		contexts/scripts/make_tomcat_dockerfile.py \
 		contexts/scripts/Dockerfile_tomcat.j2 \
 		Makefile.local \
-		scripts-context
-	$(DOCKER_COMPOSE) run --rm scripts make_tomcat_dockerfile.py $@ > $@
+		compose.yaml \
+		scripts-context | scripts
+	$(DOCKER_COMPOSE) run --rm -e CLEANADDRESS_SERVICES="$(CLEANADDRESS_SERVICES)" scripts make_tomcat_dockerfile.py $@ > $@.tmp && mv $@.tmp $@ || { rm -f $@.tmp; exit 1; }
 
 
 # This creates the user that is used within the containers

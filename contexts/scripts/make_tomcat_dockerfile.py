@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import re
 import sys
 
@@ -7,6 +8,7 @@ from jinja2 import Template
 
 from config import CONTEXT_APPS, BANNER9_ROOT, HUBADO_HOST_UID, TIMEZONE
 
+SUPPORTED_CLEANADDRESS_SERVICES = {"admincommon", "general_ss", "sss"}
 
 dockerfile_path = sys.argv[1]
 context = re.match(r"contexts/(.*)/Dockerfile", dockerfile_path).groups()[0]
@@ -15,6 +17,19 @@ app_name = CONTEXT_APPS[context][0]
 
 hubado_host_uid = HUBADO_HOST_UID
 timezone = TIMEZONE
+
+raw_services = os.environ.get("CLEANADDRESS_SERVICES", "").strip()
+enabled_services = {svc for svc in re.split(r"[\s,]+", raw_services) if svc}
+invalid_services = enabled_services - SUPPORTED_CLEANADDRESS_SERVICES
+if invalid_services:
+    sys.stderr.write(
+        f"[cleanaddress] ERROR: Unsupported service(s) in CLEANADDRESS_SERVICES: "
+        f"{', '.join(sorted(invalid_services))}. "
+        f"Supported: {', '.join(sorted(SUPPORTED_CLEANADDRESS_SERVICES))}\n"
+    )
+    sys.exit(1)
+
+cleanaddress_enabled = context in enabled_services
 
 with open("/usr/local/share/Dockerfile_tomcat.j2") as f:
     template = Template(f.read())
@@ -25,5 +40,6 @@ print(
         context=context,
         hubado_host_uid=hubado_host_uid,
         timezone=timezone,
+        cleanaddress_enabled=cleanaddress_enabled,
     )
 )

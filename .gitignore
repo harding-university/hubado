@@ -12,6 +12,9 @@ campus-*.jpg
 artifacts/*
 vendor/*
 volumes/*
+!volumes/cleanaddress/
+volumes/cleanaddress/*
+!volumes/cleanaddress/.gitkeep
 
 contexts/*/*.jar
 contexts/*/*.sh

@@ -6,7 +6,11 @@ FROM amazoncorretto:21 AS builder
 
 WORKDIR /build
 
+{% if cleanaddress_enabled -%}
+RUN yum install -y unzip bsdtar findutils gawk
+{%- else -%}
 RUN yum install -y unzip
+{%- endif %}
 
 {% if context in ['admincommon'] %}
     COPY ["BannerAdmin.war", "."]
@@ -20,6 +24,13 @@ RUN yum install -y unzip
     COPY ["footer*.properties", "/tmp/"]
     RUN cat /tmp/footer*.properties >> config.properties && \
         sed -i "s/<session-timeout>60<\/session-timeout>/<session-timeout>\${banner9.session_timeout}<\/session-timeout>/" ../web.xml
+    {%- if cleanaddress_enabled %}
+    ARG CLEANADDRESS_PASSWORD=""
+    ARG CLEANADDRESS_ADMIN_MODULES="clnaddr alumni finaid finance general payroll student"
+    RUN --mount=type=bind,from=hubado_scripts,source=apply_cleanaddress.sh,target=/tmp/apply_cleanaddress.sh \
+        --mount=type=bind,from=cleanaddress,target=/tmp/cleanaddress_zips \
+        bash /tmp/apply_cleanaddress.sh "admincommon" "/build/BannerAdmin.ws"
+    {%- endif %}
 {#
     RUN sed -i '/<bean id="ticketValidator" class="org.jasig.cas.client.validation.Cas20ServiceTicketValidator">/,/^<\/bean>/s/Cas20ServiceTicketValidator/Saml11TicketValidator/;s/^<\/bean>$/<property name="tolerance" value="1000" \/>\n<\/bean>/g' ../applicationContext.xml
 #}
@@ -69,6 +80,12 @@ RUN yum install -y unzip
 
 {% else %}
     COPY ["{{ app_name }}.war", "."]
+    {%- if cleanaddress_enabled %}
+    ARG CLEANADDRESS_PASSWORD=""
+    RUN --mount=type=bind,from=hubado_scripts,source=apply_cleanaddress.sh,target=/tmp/apply_cleanaddress.sh \
+        --mount=type=bind,from=cleanaddress,target=/tmp/cleanaddress_zips \
+        bash /tmp/apply_cleanaddress.sh "{{ context }}" "/build/{{ app_name }}.war"
+    {%- endif %}
     RUN unzip {{ app_name }}.war -d {{ app_name }} && \
         rm {{ app_name }}.war
 
